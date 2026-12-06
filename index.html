@@ -76,6 +76,7 @@
     .box{flex-direction:column;align-items:stretch}
     .col{display:flex;flex-direction:column;gap:10px}
     .row{display:flex;gap:8px;align-items:center}
+    .row>input{min-width:0}
     .sp{flex:1}
     .sub,.hint,.empty{color:var(--sub);font-size:13px}
     .grp{margin-top:6px}
@@ -140,12 +141,14 @@
     //                 dtraits:{deptId: {traitId: valueId}}}]     department traits (e.g. role)
     // events:       [{id, instId, deptId, name, repeat, start}]  deptId '' = whole institution
     //               repeat: none | daily | weekly | biweekly | monthly
-    // sessions:     [{id, eventId, date, present:[personId]}]    one session = one roll call on one date
+    // sessions:     [{id, eventId, date, present:[personId], visitors:[name]}]
+    //               one session = one roll call on one date; visitors are non-members, by name only
     let state = { institutions: [], people: [], events: [], sessions: [] };
     const ui = { instId: null, tab: 'people', q: '', dq: '', deptId: null, eventId: null, sessionId: null, an: {} };
     let photoTmp = '';
 
     const REPEAT = { none: 'Não repete', daily: 'Todo dia', weekly: 'Toda semana', biweekly: 'A cada 2 semanas', monthly: 'Todo mês' };
+    const DEFAULT_MIN_ABSENCES = '3';
 
     const save = () => DB.set('state', state);
     const commit = () => { save(); render(); };
@@ -224,6 +227,12 @@
     const inEvent = (p, ev) => !ev.deptId || p.depts.includes(ev.deptId);
     const eventPeople = ev => instPeople().filter(p => inEvent(p, ev));
 
+    // Visitor names already used in this institution (for autocomplete)
+    const knownVisitors = () => {
+      const ids = new Set(instEvents().map(e => e.id));
+      return [...new Set(state.sessions.filter(s => ids.has(s.eventId)).flatMap(s => s.visitors))].sort((a, b) => a.localeCompare(b));
+    };
+
     /* ========== Events: recurrence ========== */
     // Every date of the event from its start until today
     const occurrences = ev => {
@@ -245,7 +254,7 @@
     // Opens the roll call of that date, creating it if needed
     const createSession = (eventId, date) => {
       let s = state.sessions.find(x => x.eventId === eventId && x.date === date);
-      if (!s) { s = { id: uid(), eventId, date, present: [] }; state.sessions.push(s); }
+      if (!s) { s = { id: uid(), eventId, date, present: [], visitors: [] }; state.sessions.push(s); }
       ui.sessionId = s.id;
       ui.q = '';
       commit();
@@ -483,7 +492,8 @@
       </section>
       ${[...eventSessions(ev.id)].sort((a, b) => b.date.localeCompare(a.date)).map(s => `
       <div class="card" data-act="openSession" data-id="${s.id}">
-        <b>${fmtDate(s.date)}</b><span class="sp"></span><b>${s.present.length} presentes</b>
+        <b>${fmtDate(s.date)}</b><span class="sp"></span>
+        <b>${s.present.length} presentes${s.visitors.length ? ` + ${s.visitors.length} vis.` : ''}</b>
       </div>`).join('') || '<p class="empty">Nenhuma chamada feita.</p>'}`;
     };
 
@@ -537,6 +547,17 @@
         .join('') || '<p class="empty">Nenhuma pessoa.</p>';
     };
 
+    const visitorsBox = s => `
+      <section class="box">
+        <b>Visitantes (${s.visitors.length})</b>
+        <form id="visitorForm" class="row">
+          <input id="vname" name="name" list="vlist" placeholder="Nome do visitante" autocomplete="off" required>
+          <button class="primary">+</button>
+        </form>
+        <datalist id="vlist">${knownVisitors().map(n => `<option value="${esc(n)}">`).join('')}</datalist>
+        ${s.visitors.length ? `<div class="chips">${s.visitors.map((n, i) => `<button data-act="delVisitor" data-i="${i}">${esc(n)} ✕</button>`).join('')}</div>` : ''}
+      </section>`;
+
     const rollCall = () => {
       const s = curSession(), ev = curEvent();
       return `
@@ -547,6 +568,7 @@
         <button class="danger" data-act="delSession">🗑</button>
       </div>
       <div class="big" id="cnt">${s.present.length} / ${eventPeople(ev).length}</div>
+      ${visitorsBox(s)}
       <input id="q" placeholder="Buscar…" value="${esc(ui.q)}">
       <div id="list" class="col">${rollList()}</div>`;
     };
@@ -558,7 +580,8 @@
     const traitsText = (p, deptId) => allParts(p, deptId).map(({ t, v }) => `${t.name}: ${v.name}`).join(' · ');
 
     // Draws the report on A4 canvases (1240x1754 = 150 dpi); a new page starts when one fills up
-    const drawPdfPages = ({ title, subtitle, summary, sections, deptId }) => {
+    // sections: [{label, list:[{name, detail}]}]
+    const drawPdfPages = ({ title, subtitle, summary, sections }) => {
       const W = 1240, H = 1754, M = 90, ROW = 46;
       const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
       const pages = [];
@@ -596,10 +619,10 @@
         need(130);
         text(`${label} (${list.length})`, M, 34, { bold: true }); y += 58;
         if (!list.length) { text('Ninguém.', M, 26, { color: '#6b7280' }); y += ROW; }
-        list.forEach((p, i) => {
+        list.forEach((item, i) => {
           need(ROW);
-          text(`${i + 1}. ${p.name}`, M, 28, { maxW: 520 });
-          text(traitsText(p, deptId), M + 560, 22, { color: '#6b7280', maxW: W - M - (M + 560) });
+          text(`${i + 1}. ${item.name}`, M, 28, { maxW: 520 });
+          if (item.detail) text(item.detail, M + 560, 22, { color: '#6b7280', maxW: W - M - (M + 560) });
           g.fillStyle = '#e5e7eb';
           g.fillRect(M, y + ROW - 8, W - 2 * M, 2);
           y += ROW;
@@ -649,17 +672,21 @@
     const sharePdf = async () => {
       const s = curSession(), ev = curEvent();
       const people = sortPeople(eventPeople(ev), ev.deptId);
-      const present = people.filter(p => s.present.includes(p.id));
-      const absent = people.filter(p => !s.present.includes(p.id));
+      const asItem = p => ({ name: p.name, detail: traitsText(p, ev.deptId) });
+      const present = people.filter(p => s.present.includes(p.id)).map(asItem);
+      const absent = people.filter(p => !s.present.includes(p.id)).map(asItem);
       const pct = people.length ? Math.round(present.length / people.length * 100) : 0;
       const title = `${ev.name} · ${fmtDate(s.date)}`;
+
+      const sections = [{ label: 'Presentes', list: present }];
+      if (s.visitors.length) sections.push({ label: 'Visitantes', list: s.visitors.map(name => ({ name, detail: '' })) });
+      sections.push({ label: 'Ausentes', list: absent });
 
       const pages = drawPdfPages({
         title,
         subtitle: [inst().name, ev.deptId && deptName(ev.deptId)].filter(Boolean).join(' · '),
-        summary: `Presentes: ${present.length} de ${people.length} (${pct}%)`,
-        sections: [{ label: 'Presentes', list: present }, { label: 'Ausentes', list: absent }],
-        deptId: ev.deptId
+        summary: `Presentes: ${present.length} de ${people.length} (${pct}%)${s.visitors.length ? ` · Visitantes: ${s.visitors.length}` : ''}`,
+        sections
       });
       const name = `${slug(ev.name)}-${s.date}.pdf`;
       const blob = makePdf(pages);
@@ -701,11 +728,15 @@
         return { p, c: hits.length, tot: el.length, pct: el.length ? hits.length / el.length * 100 : 0, last: hits.length ? hits[hits.length - 1].date : '' };
       }).sort((x, y) => y.pct - x.pct || x.p.name.localeCompare(y.p.name));
 
-      const last3 = sessions.slice(-3);
-      const absent = n >= 3 ? people.filter(p => {
-        const el = last3.filter(s => inEvent(p, evOf(s)));
-        return el.length && el.every(s => !s.present.includes(p.id));
-      }) : [];
+      // Consecutive absences counted back from the most recent roll call the person was expected at
+      const minAbs = Math.max(1, parseInt(a.minAbs, 10) || +DEFAULT_MIN_ABSENCES);
+      const streaks = people.map(p => {
+        const el = sessions.filter(s => inEvent(p, evOf(s)));
+        let streak = 0;
+        while (streak < el.length && !el[el.length - 1 - streak].present.includes(p.id)) streak++;
+        const lastHit = el.filter(s => s.present.includes(p.id)).pop();
+        return { p, streak, last: lastHit ? lastHit.date : '' };
+      }).filter(x => x.streak >= minAbs).sort((x, y) => y.streak - x.streak || x.p.name.localeCompare(y.p.name));
 
       const evName = id => evs.find(e => e.id === id)?.name || '';
       return `
@@ -726,8 +757,20 @@
         <div class="box"><b>${rate}%</b><span class="sub">taxa média</span></div>
       </div>
       <section class="box">
+        <b>Faltas seguidas</b>
+        <label>Mínimo de faltas seguidas<input type="number" min="1" inputmode="numeric" data-f="minAbs" value="${minAbs}"></label>
+        ${streaks.map(x => `
+        <div class="row">
+          <div>
+            <b>${esc(x.p.name)}</b>
+            <div class="sub">Última presença: ${fmtDate(x.last) || 'nunca'}${x.p.phone ? ` · ${esc(x.p.phone)}` : ''}</div>
+          </div>
+          <span class="sp"></span><b>${x.streak}</b>
+        </div>`).join('') || '<p class="empty">Ninguém com essa quantidade de faltas.</p>'}
+      </section>
+      <section class="box">
         <b>Por chamada</b>
-        ${perSession.map(x => `<div class="bar"><span style="width:${x.tot ? x.c / x.tot * 100 : 0}%"></span><em>${fmtDate(x.s.date)}${a.eventId ? '' : ` · ${esc(evName(x.s.eventId))}`} · ${x.c}</em></div>`).join('') || '<p class="empty">Sem dados.</p>'}
+        ${perSession.map(x => `<div class="bar"><span style="width:${x.tot ? x.c / x.tot * 100 : 0}%"></span><em>${fmtDate(x.s.date)}${a.eventId ? '' : ` · ${esc(evName(x.s.eventId))}`} · ${x.c}${x.s.visitors.length ? ` + ${x.s.visitors.length} vis.` : ''}</em></div>`).join('') || '<p class="empty">Sem dados.</p>'}
       </section>
       <section class="box">
         <b>Ranking de presença</b>
@@ -735,8 +778,7 @@
           <tr><th>Nome</th><th>Pres.</th><th>%</th><th>Última</th></tr>
           ${rows.map(r => `<tr><td>${esc(r.p.name)}</td><td>${r.c}/${r.tot}</td><td>${Math.round(r.pct)}%</td><td>${fmtDate(r.last) || '—'}</td></tr>`).join('')}
         </table></div>
-      </section>
-      ${n >= 3 ? `<section class="box"><b>Ausentes nas últimas 3 chamadas</b>${absent.map(p => `<div>${esc(p.name)}</div>`).join('') || '<p class="empty">Ninguém.</p>'}</section>` : ''}`;
+      </section>`;
     };
 
     /* ========== Backup ========== */
@@ -749,10 +791,10 @@
       </section>`;
 
     // Converts any saved/backup format into the current one
-    // v1: no institutions or events | v2: no departments | v3: no department traits | v4: current
+    // v1: no institutions or events | v2: no departments | v3: no department traits | v4: no visitors | v5: current
     const migrate = d => {
       const people = (d.people || []).map(p => ({ ...p, traits: p.traits || {}, depts: p.depts || [], dtraits: p.dtraits || {} }));
-      const sessions = (d.sessions || []).map(s => ({ ...s, present: s.present || [] }));
+      const sessions = (d.sessions || []).map(s => ({ ...s, present: s.present || [], visitors: s.visitors || [] }));
       const fixTraits = list => (list || []).map(t => ({ ...t, values: t.values || [] }));
 
       if (Array.isArray(d.institutions)) {
@@ -783,7 +825,7 @@
     };
 
     const exportData = () => {
-      const data = { app: 'members', version: 4, exportedAt: new Date().toISOString(), ...state };
+      const data = { app: 'members', version: 5, exportedAt: new Date().toISOString(), ...state };
       saveBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), `members-${today()}.json`);
     };
 
@@ -802,7 +844,7 @@
     /* ========== Actions (click delegation) ========== */
     const resetNav = instId => {
       Object.assign(ui, { instId, tab: 'people', q: '', dq: '', deptId: null, eventId: null, sessionId: null });
-      ui.an = { deptId: '', eventId: '', traitId: '', valueId: '', from: '', to: '' };
+      ui.an = { deptId: '', eventId: '', traitId: '', valueId: '', from: '', to: '', minAbs: DEFAULT_MIN_ABSENCES };
     };
     // Removes a trait (or just one of its values) from every person; oid '' = institution trait, else department id
     const dropTrait = (oid, tid, vid) => state.people.forEach(p => {
@@ -918,6 +960,7 @@
         $('#cnt').textContent = `${s.present.length} / ${eventPeople(curEvent()).length}`;
         refreshList();
       },
+      delVisitor: el => { curSession().visitors.splice(+el.dataset.i, 1); commit(); },
       pdf: sharePdf,
 
       export: exportData
@@ -931,7 +974,14 @@
     const FORMS = {
       personForm: savePerson,
       eventForm: saveEvent,
-      dateForm: f => { $('#dlg').close(); createSession(ui.eventId, f.get('date')); }
+      dateForm: f => { $('#dlg').close(); createSession(ui.eventId, f.get('date')); },
+      visitorForm: f => {
+        const name = f.get('name').trim();
+        if (!name) return;
+        curSession().visitors.push(name);
+        commit();
+        $('#vname')?.focus(); // ready for the next visitor
+      }
     };
     document.addEventListener('submit', e => {
       e.preventDefault();
@@ -988,7 +1038,9 @@
       resetNav(null);
       const saved = await DB.get('state');
       if (saved) {
-        const outdated = !saved.institutions || saved.institutions.some(i => !i.depts || i.depts.some(d => !d.traits));
+        const outdated = !saved.institutions
+          || saved.institutions.some(i => !i.depts || i.depts.some(d => !d.traits))
+          || saved.sessions.some(s => !s.visitors);
         state = migrate(saved);
         if (outdated) save();
       }
